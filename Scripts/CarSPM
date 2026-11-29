@@ -1,0 +1,103 @@
+-- Car Speed Manager — RenCore UNC-S v1
+-- Hold buttons or hold keys to accelerate, brake or boost the vehicle you are driving.
+-- Settings persist in RenCore/CarSPM/config.json.
+
+local Ren = (getgenv and getgenv().RenCore) or loadstring(game:HttpGet("https://raw.githubusercontent.com/dellbrowser-hub/RoScripts/refs/heads/main/Modules/Core.lua"), "@RenCore/Core")()
+local Session = Ren.Session("CarSPM")
+Ren.UI.Warmup()
+local VehicleSpeed, Game = Ren.ImportAll("Universal/VehicleSpeed", "Special/CarSPM")
+local RenLib = Ren.UI.Start(Session)
+
+local CONFIG_FILE = "RenCore/CarSPM/config.json"
+local MPH = 0.621371
+local ACTIONS = VehicleSpeed.Actions
+local LABELS = {SpeedUp = "Speed Up", SpeedDown = "Speed Down", Brake = "Brake", InstantBrake = "Instant Brake", Unreal = "Unreal"}
+
+-- Step / MaxVelocity are stored in the selected unit.
+local Settings = {AddAmount = 10, MaxVelocity = 500, KeybindsEnabled = false, SpeedUnit = "KMH", NPCVehiclesEnabled = false}
+local Keybinds = {SpeedUp = "PageUp", SpeedDown = "PageDown", Brake = "RightControl", InstantBrake = "Delete", Unreal = "End"}
+
+do
+    local data = Ren.FS.ReadJSON(CONFIG_FILE)
+    if type(data) == "table" then
+        for k, v in pairs(data.Settings or {}) do if Settings[k] ~= nil then Settings[k] = v end end
+        for action, key in pairs(data.Keybinds or {}) do if Keybinds[action] then Keybinds[action] = key end end
+    end
+end
+local function save() Ren.FS.WriteJSON(CONFIG_FILE, {Settings = Settings, Keybinds = Keybinds}) end
+local function factor() return Settings.SpeedUnit == "MPH" and MPH or 1 end
+
+local Vehicle = Session:Give(VehicleSpeed.new({Enabled = true}))
+local function sync() Vehicle:Set({Step = Settings.AddAmount / factor(), MaxSpeed = Settings.MaxVelocity / factor()}) end
+sync()
+Game.SetNPCVehiclesRemoved(Settings.NPCVehiclesEnabled)
+
+--==============================================================================
+-- UI
+--==============================================================================
+local Window = RenLib:CreateWindow({Name = "Car Speed Manager", Subtitle = "Vehicle control"})
+local Control = Window:CreateTab({Name = "Control", Icon = "Play"})
+
+local Tuning = Control:CreateSection({Name = "Tuning", Side = "Left"})
+local StepSlider, MaxSlider
+Tuning:CreateSegmented({Name = "Unit", Values = {"KMH", "MPH"}, Default = Settings.SpeedUnit, Callback = function(unit)
+    if unit == Settings.SpeedUnit then return end
+    local convert = unit == "MPH" and MPH or 1 / MPH
+    Settings.SpeedUnit = unit
+    Settings.AddAmount, Settings.MaxVelocity = Settings.AddAmount * convert, Settings.MaxVelocity * convert
+    pcall(StepSlider.Set, StepSlider, Settings.AddAmount, true)
+    pcall(MaxSlider.Set, MaxSlider, Settings.MaxVelocity, true)
+    sync()
+    save()
+end})
+StepSlider = Tuning:CreateSlider({Name = "Step Amount", Min = 1, Max = 100, Default = Settings.AddAmount,
+    Callback = function(v) Settings.AddAmount = v sync() save() end})
+MaxSlider = Tuning:CreateSlider({Name = "Max Speed", Min = 50, Max = 2000, Step = 10, Default = Settings.MaxVelocity,
+    Callback = function(v) Settings.MaxVelocity = v sync() save() end})
+
+local Actions = Control:CreateSection({Name = "Actions", Side = "Right", Description = "Hold a button for continuous effect"})
+for _, action in ipairs(ACTIONS) do
+    local control = Actions:CreateButton({Name = LABELS[action]})
+    local button = Ren.UI.ButtonOf(control)
+    if button then
+        Session:Give(button.MouseButton1Down:Connect(function() Vehicle:SetHolding(action, true) end))
+        Session:Give(button.MouseButton1Up:Connect(function() Vehicle:SetHolding(action, false) end))
+        Session:Give(button.MouseLeave:Connect(function() Vehicle:SetHolding(action, false) end))
+    end
+end
+
+local Keys = Control:CreateSection({Name = "Keybinds", Side = "Left"})
+Keys:CreateToggle({Name = "Enable Keybinds", Default = Settings.KeybindsEnabled, Callback = function(v)
+    Settings.KeybindsEnabled = v
+    if not v then Vehicle:ReleaseAll() end
+    save()
+end})
+for _, action in ipairs(ACTIONS) do
+    Keys:CreateKeyPicker({
+        Name = LABELS[action], Default = Keybinds[action], Mode = "Hold", Flag = "CarSPM_" .. action .. "Key",
+        Callback = function(_, state) Vehicle:SetHolding(action, Settings.KeybindsEnabled and state == true) end,
+        ChangedCallback = function(key) Keybinds[action] = tostring(key) save() end,
+    })
+end
+
+local Traffic = Window:CreateTab({Name = "Traffic", Icon = "Layers"})
+local TrafficSection = Traffic:CreateSection({Name = "NPC Vehicles", Side = "Left"})
+TrafficSection:CreateCallout({Type = "Info", Content = "Midnight Chasers only. Removed traffic comes back after a rejoin."})
+TrafficSection:CreateToggle({Name = "Remove NPC Vehicles", Default = Settings.NPCVehiclesEnabled, Callback = function(v)
+    Settings.NPCVehiclesEnabled = v
+    Game.SetNPCVehiclesRemoved(v)
+    save()
+end})
+
+local Live = Window:CreateDashboard({}):AddCard({Name = "Vehicle"})
+local SpeedMetric = Live:CreateMetric({Name = "Speed", Value = "0"})
+Session:Give(Ren.Step(function()
+    local speed = Vehicle:GetSpeed()
+    SpeedMetric:SetValue(speed and string.format("%.0f %s", speed * factor(), Settings.SpeedUnit) or "Not driving")
+end, {Rate = 0.15, Name = "CarSPMSpeed"}))
+
+Window:Dialog({
+    Title = "Ban risk",
+    Content = "This changes vehicle speed beyond normal limits and can be detected by anti-cheat. You use it at your own risk.",
+    Actions = {{Name = "I understand", Primary = true}},
+})
